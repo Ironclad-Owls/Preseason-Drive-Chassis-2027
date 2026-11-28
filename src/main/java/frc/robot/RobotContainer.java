@@ -14,6 +14,7 @@ import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.filter.SlewRateLimiter;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.smartdashboard.SendableChooser;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
@@ -52,6 +53,8 @@ public class RobotContainer {
     private boolean hasTargetHeading = false;
     private Rotation2d targetHeading = Rotation2d.kZero;
     private double targetHeadingRateScale = 1.0;
+    private boolean isPointLocked = false;
+    private Translation2d lockPoint = Translation2d.kZero;
 
     /* Setting up bindings for necessary control of the swerve drive platform */
     private final SwerveRequest.FieldCentric drive = new SwerveRequest.FieldCentric()
@@ -96,7 +99,16 @@ public class RobotContainer {
                 double rawTurnX = -joystick.getRightY();
                 double rawTurnY = -joystick.getRightX();
                 double turnMag = Math.hypot(rawTurnX, rawTurnY);
-                if (turnMag > ROTATION_DEADBAND) {
+                if (isPointLocked) {
+                    Pose2d pose = drivetrain.getState().Pose;
+                    Translation2d toTarget = lockPoint.minus(pose.getTranslation());
+                    if (toTarget.getNorm() > 0.05) {
+                        targetHeading = toTarget.getAngle()
+                            .minus(drivetrain.getOperatorForwardDirection());
+                        targetHeadingRateScale = 1.0;
+                        hasTargetHeading = true;
+                    }
+                } else if (turnMag > ROTATION_DEADBAND) {
                     targetHeading = new Rotation2d(rawTurnX, rawTurnY);
                     double scaledTurn = MathUtil.applyDeadband(
                         Math.min(turnMag, 1.0), ROTATION_DEADBAND
@@ -107,6 +119,7 @@ public class RobotContainer {
                 SmartDashboard.putNumber("Driver/RawFwd", rawFwd);
                 SmartDashboard.putNumber("Driver/RawStrafe", rawStrafe);
                 SmartDashboard.putNumber("Driver/TargetHeadingDeg", targetHeading.getDegrees());
+                SmartDashboard.putBoolean("Driver/PointLockActive", isPointLocked);
 
                 double rawMag = Math.hypot(rawFwd, rawStrafe);
                 double mag = MathUtil.applyDeadband(rawMag, DEADBAND);
@@ -173,6 +186,7 @@ public class RobotContainer {
         final var idle = new SwerveRequest.Idle();
         RobotModeTriggers.disabled().whileTrue(
             drivetrain.applyRequest(() -> {
+                isPointLocked = false;
                 hasTargetHeading = false;
                 wasMoving = false;
                 speedRate.reset(0.0);
@@ -181,6 +195,23 @@ public class RobotContainer {
         );
 
         joystick.a().whileTrue(drivetrain.applyRequest(() -> brake));
+
+        joystick.x().and(joystick.back().negate()).and(joystick.start().negate()).onTrue(
+            drivetrain.runOnce(() -> {
+                isPointLocked = true;
+                Pose2d pose = drivetrain.getState().Pose;
+                lockPoint = pose.getTranslation().plus(
+                    new Translation2d(1.0, pose.getRotation())
+                );
+            })
+        );
+
+        joystick.b().onTrue(
+            drivetrain.runOnce(() -> {
+                isPointLocked = false;
+                hasTargetHeading = false;
+            })
+        );
 
         // Run SysId routines when holding back/start and X/Y.
         // Note that each routine should be run exactly once in a single log.
@@ -192,6 +223,7 @@ public class RobotContainer {
         // Reset the field-centric heading on Select (Back) button press.
         joystick.back().onTrue(drivetrain.runOnce(() -> {
             drivetrain.seedFieldCentric();
+            isPointLocked = false;
             hasTargetHeading = false;
         }));
 
